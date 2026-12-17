@@ -25,6 +25,10 @@ type Config struct {
 
 	// Login: set COOKIE_SECURE=true when HireBoat is served over https
 	CookieSecure bool `mapstructure:"COOKIE_SECURE"`
+	// lax (default, frontend and API on the same site / proxied) or none (frontend calls the API on another domain)
+	CookieSameSite string `mapstructure:"COOKIE_SAMESITE"`
+	// comma-separated websites allowed to call the API directly from the browser, e.g. https://hireboat.vercel.app
+	AllowedOrigins string `mapstructure:"ALLOWED_ORIGINS"`
 
 	// Job sources (all free)
 	JSearchKey      string `mapstructure:"JSEARCH_API_KEY"` // RapidAPI key for JSearch (LinkedIn, Indeed, Naukri, Glassdoor via Google for Jobs)
@@ -64,7 +68,8 @@ func readConfig() (*Config, error) {
 	defaults := map[string]any{
 		"HOST": "127.0.0.1", "PORT": "8082", "DATA_DIR": "./data", "TIMEZONE": "Asia/Kolkata",
 		"DB_HOST": "localhost", "DB_USER": "postgres", "DB_PASSWORD": "", "DB_NAME": "hire_boat", "DB_PORT": "5432", "SSL_MODE": "disable",
-		"COOKIE_SECURE":   false,
+		"COOKIE_SECURE": false, "COOKIE_SAMESITE": "lax",
+		"ALLOWED_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173",
 		"JSEARCH_API_KEY": "", "ADZUNA_APP_ID": "", "ADZUNA_APP_KEY": "", "ADZUNA_COUNTRY": "in",
 		"ENABLE_REMOTIVE": true, "ENABLE_HIMALAYAS": true, "ENABLE_JOBICY": true, "COUNTRY": "India",
 		"MORNING_CRON": "0 8 * * *", "EVENING_CRON": "0 18 * * *", "MATCH_THRESHOLD": 0.35,

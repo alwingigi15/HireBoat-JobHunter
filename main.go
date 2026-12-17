@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 	_ "time/tzdata" // embed the time-zone database (needed on Windows)
 
@@ -58,9 +59,16 @@ func main() {
 		fmt.Printf("Error walking through routes: %v\n", err)
 	}
 
-	// Only the Vite dev server may call the API from another origin (with the login cookie).
+	// Only these websites may call the API from another origin (with the login cookie): ALLOWED_ORIGINS in .env.
+	allowedOrigins := []string{}
+	for _, o := range strings.Split(cfg.AllowedOrigins, ",") {
+		if o = strings.TrimRight(strings.TrimSpace(o), "/"); o != "" {
+			allowedOrigins = append(allowedOrigins, o)
+		}
+	}
+	log.Printf("CORS allowed origins: %v", allowedOrigins)
 	myCors := cors.New(cors.Options{
-		AllowedOrigins:   []string{"http://localhost:5173", "http://127.0.0.1:5173"},
+		AllowedOrigins:   allowedOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
 		AllowedHeaders:   []string{"Content-Type"},
 		AllowCredentials: true,

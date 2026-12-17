@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -87,9 +88,12 @@ func GetUserId(r *http.Request) int64 {
 
 // SetSessionCookie sends the login cookie (HttpOnly: JavaScript can't read it). maxAge < 0 deletes it.
 func SetSessionCookie(w http.ResponseWriter, token string, maxAge int) {
-	secure := false
+	secure, sameSite := false, http.SameSiteLaxMode
 	if cfg, err := config.LoadConfig(); err == nil {
 		secure = cfg.CookieSecure
+		if strings.EqualFold(strings.TrimSpace(cfg.CookieSameSite), "none") {
+			sameSite, secure = http.SameSiteNoneMode, true // browsers require Secure with SameSite=None
+		}
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookie,
@@ -98,7 +102,7 @@ func SetSessionCookie(w http.ResponseWriter, token string, maxAge int) {
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: sameSite,
 	})
 }
 
