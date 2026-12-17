@@ -17,7 +17,7 @@ type ResumeHandler struct {
 // FetchResumeHandler: GET /api/resumes – every version of your master résumé.
 func (h *ResumeHandler) FetchResumeHandler(w http.ResponseWriter, r *http.Request) {
 	ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-	resumes, err := ResumeRepo.FetchResumes()
+	resumes, err := ResumeRepo.FetchResumes(utils.GetUserId(r))
 	if err != nil {
 		utils.HandleError(w, err, "Failed to fetch resumes", http.StatusInternalServerError)
 		return
@@ -28,7 +28,7 @@ func (h *ResumeHandler) FetchResumeHandler(w http.ResponseWriter, r *http.Reques
 // GetCurrentResumeHandler: GET /api/resumes/current – data is null when no résumé was uploaded yet.
 func (h *ResumeHandler) GetCurrentResumeHandler(w http.ResponseWriter, r *http.Request) {
 	ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-	current, err := ResumeRepo.GetCurrentResume()
+	current, err := ResumeRepo.GetCurrentResume(utils.GetUserId(r))
 	if err != nil {
 		utils.SuccessResponse(w, "No resume uploaded yet", nil, http.StatusOK)
 		return
@@ -55,7 +55,7 @@ func (h *ResumeHandler) UploadResumeHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	ResumeService := mservice.ResumeServiceInterface(&mservice.ResumeService{})
-	current, err := ResumeService.UploadResume(header.Filename, data)
+	current, err := ResumeService.UploadResume(utils.GetUserId(r), header.Filename, data)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -72,7 +72,7 @@ func (h *ResumeHandler) UpdateResumeHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	ResumeService := mservice.ResumeServiceInterface(&mservice.ResumeService{})
-	current, err := ResumeService.UpdateResume(&objReq)
+	current, err := ResumeService.UpdateResume(utils.GetUserId(r), &objReq)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -89,7 +89,7 @@ func (h *ResumeHandler) ActivateResumeHandler(w http.ResponseWriter, r *http.Req
 	}
 
 	ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-	found, err := ResumeRepo.ActivateResume(id)
+	found, err := ResumeRepo.ActivateResume(utils.GetUserId(r), id)
 	if err != nil {
 		utils.HandleError(w, err, "Failed to activate resume", http.StatusInternalServerError)
 		return
@@ -110,7 +110,7 @@ func (h *ResumeHandler) DownloadResumeHandler(w http.ResponseWriter, r *http.Req
 	}
 
 	ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-	res, err := ResumeRepo.GetResumeByid(id)
+	res, err := ResumeRepo.GetResumeByid(utils.GetUserId(r), id)
 	if err != nil {
 		utils.HandleError(w, err, "not found", http.StatusNotFound)
 		return

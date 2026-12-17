@@ -11,7 +11,7 @@ import (
 )
 
 type ContactServiceInterface interface {
-	FindContacts(ctx context.Context, jobId int64, force bool) (*models.CompanyContacts, error)
+	FindContacts(ctx context.Context, userId, jobId int64, force bool) (*models.CompanyContacts, error)
 }
 
 // ContactService finds the company's official website, HR emails and LinkedIn page for a job.
@@ -20,23 +20,23 @@ type ContactService struct {
 
 // FindContacts searches the job post and the company website. Results are saved on the job;
 // other jobs from the same company reuse them unless force is set ("Search again").
-func (s *ContactService) FindContacts(ctx context.Context, jobId int64, force bool) (*models.CompanyContacts, error) {
+func (s *ContactService) FindContacts(ctx context.Context, userId, jobId int64, force bool) (*models.CompanyContacts, error) {
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
-	job, err := JobRepo.GetJobByid(jobId)
+	job, err := JobRepo.GetJobByid(userId, jobId)
 	if err != nil {
 		return nil, errors.New("job not found")
 	}
-	saved := JobRepo.GetJobContacts(jobId) // website / LinkedIn you may have typed yourself
+	saved := JobRepo.GetJobContacts(userId, jobId) // website / LinkedIn you may have typed yourself
 
 	// Same company already looked up for another job? Reuse it (saves time, same answer).
 	if !force {
-		if found, err := JobRepo.GetCompanyContacts(jobId, job.Company); err == nil {
+		if found, err := JobRepo.GetCompanyContacts(userId, jobId, job.Company); err == nil {
 			// keep emails from this job's own post at the top
 			found.Emails = mergeEmails(contacts.FromPost(job.ApplyEmail, job.Description), found.Emails)
 			if saved.LinkedIn != "" {
 				found.LinkedIn = saved.LinkedIn
 			}
-			return s.saveContacts(JobRepo, jobId, found)
+			return s.saveContacts(userId, JobRepo, jobId, found)
 		}
 	}
 
@@ -44,17 +44,17 @@ func (s *ContactService) FindContacts(ctx context.Context, jobId int64, force bo
 		Company: job.Company, Website: saved.Website, LinkedIn: saved.LinkedIn,
 		JobURL: job.URL, Description: job.Description, ApplyEmail: job.ApplyEmail,
 	})
-	return s.saveContacts(JobRepo, jobId, &models.CompanyContacts{Website: res.Website, LinkedIn: res.LinkedIn, Emails: res.Emails, Notes: res.Notes})
+	return s.saveContacts(userId, JobRepo, jobId, &models.CompanyContacts{Website: res.Website, LinkedIn: res.LinkedIn, Emails: res.Emails, Notes: res.Notes})
 }
 
-func (s *ContactService) saveContacts(JobRepo mrepo.JobRepositoryInterface, jobId int64, c *models.CompanyContacts) (*models.CompanyContacts, error) {
+func (s *ContactService) saveContacts(userId int64, JobRepo mrepo.JobRepositoryInterface, jobId int64, c *models.CompanyContacts) (*models.CompanyContacts, error) {
 	if c.Emails == nil {
 		c.Emails = []models.ContactEmail{}
 	}
 	if c.Notes == nil {
 		c.Notes = []string{}
 	}
-	if err := JobRepo.SaveJobContacts(jobId, c); err != nil {
+	if err := JobRepo.SaveJobContacts(userId, jobId, c); err != nil {
 		return nil, err
 	}
 	c.Checked = true

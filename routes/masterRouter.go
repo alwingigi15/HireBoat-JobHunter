@@ -7,15 +7,21 @@ import (
 	"strings"
 
 	controller "hireboat/controller/Master"
+	"hireboat/middleware"
 
 	"github.com/gorilla/mux"
 )
 
 // MasterRoutes registers every API route under /api, then serves the built React app for all other paths.
-// HireBoat is a personal app without login: every request belongs to the local user.
+// /api/health and /api/auth/register|login|logout are public; every other API route needs a logged-in user.
 func MasterRoutes(router *mux.Router, staticDir string) {
-	apiRouter := router.PathPrefix("/api").Subrouter()
+	publicRouter := router.PathPrefix("/api").Subrouter()
+	registerPublicRoutes(publicRouter, &controller.SettingsHandler{}, &controller.AuthHandler{})
 
+	apiRouter := router.PathPrefix("/api").Subrouter()
+	apiRouter.Use(middleware.RequireLogin)
+
+	registerAuthRoutes(apiRouter, &controller.AuthHandler{})
 	registerSettingsRoutes(apiRouter, &controller.SettingsHandler{})
 	registerResumeRoutes(apiRouter, &controller.ResumeHandler{})
 	registerJobRoutes(apiRouter, &controller.JobHandler{})
@@ -27,8 +33,18 @@ func MasterRoutes(router *mux.Router, staticDir string) {
 	registerFrontend(router, staticDir)
 }
 
-func registerSettingsRoutes(router *mux.Router, SettingsHandler *controller.SettingsHandler) {
+func registerPublicRoutes(router *mux.Router, SettingsHandler *controller.SettingsHandler, AuthHandler *controller.AuthHandler) {
 	router.Handle("/health", http.HandlerFunc(SettingsHandler.HealthHandler)).Methods("GET")
+	router.Handle("/auth/register", http.HandlerFunc(AuthHandler.RegisterHandler)).Methods("POST")
+	router.Handle("/auth/login", http.HandlerFunc(AuthHandler.LoginHandler)).Methods("POST")
+	router.Handle("/auth/logout", http.HandlerFunc(AuthHandler.LogoutHandler)).Methods("POST")
+}
+
+func registerAuthRoutes(router *mux.Router, AuthHandler *controller.AuthHandler) {
+	router.Handle("/auth/user", http.HandlerFunc(AuthHandler.CurrentUserHandler)).Methods("GET")
+}
+
+func registerSettingsRoutes(router *mux.Router, SettingsHandler *controller.SettingsHandler) {
 	router.Handle("/me", http.HandlerFunc(SettingsHandler.GetProfileHandler)).Methods("GET")
 	router.Handle("/settings", http.HandlerFunc(SettingsHandler.GetSettingsHandler)).Methods("GET")
 	router.Handle("/settings", http.HandlerFunc(SettingsHandler.UpdateSettingsHandler)).Methods("PUT")

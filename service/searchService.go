@@ -17,7 +17,7 @@ import (
 )
 
 type SearchServiceInterface interface {
-	RunSearch(ctx context.Context, trigger string, opt *models.SearchOptions) (*models.SearchResult, error)
+	RunSearch(ctx context.Context, userId int64, trigger string, opt *models.SearchOptions) (*models.SearchResult, error)
 	SourceNames() []string
 	BackfillCountry()
 }
@@ -25,8 +25,8 @@ type SearchServiceInterface interface {
 type SearchService struct {
 }
 
-// only one search at a time (manual or automatic)
-var searchMu sync.Mutex
+// only one search at a time per user (manual or automatic)
+var searchLocks sync.Map // userId → *sync.Mutex
 
 // sources are the job sites to search (all free; JSearch and Adzuna need a free key in .env).
 func (s *SearchService) sources() []jobsources.Source {
@@ -63,7 +63,9 @@ func (s *SearchService) SourceNames() []string {
 
 // RunSearch searches every job source for each role × place and keeps the jobs whose skills match your résumé.
 // opt (may be nil) overrides the roles, places and experience from Settings.
-func (s *SearchService) RunSearch(ctx context.Context, trigger string, opt *models.SearchOptions) (*models.SearchResult, error) {
+func (s *SearchService) RunSearch(ctx context.Context, userId int64, trigger string, opt *models.SearchOptions) (*models.SearchResult, error) {
+	lock, _ := searchLocks.LoadOrStore(userId, &sync.Mutex{})
+	searchMu := lock.(*sync.Mutex)
 	if !searchMu.TryLock() {
 		return nil, errors.New("a search is already running – please wait")
 	}
@@ -74,12 +76,12 @@ func (s *SearchService) RunSearch(ctx context.Context, trigger string, opt *mode
 		return nil, err
 	}
 	SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-	st, err := SettingsRepo.GetSettings()
+	st, err := SettingsRepo.GetSettings(userId)
 	if err != nil {
 		return nil, err
 	}
 	ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-	cur, err := ResumeRepo.GetCurrentResume()
+	cur, err := ResumeRepo.GetCurrentResume(userId)
 	if err != nil {
 		return nil, errors.New("upload your résumé first")
 	}
@@ -105,7 +107,7 @@ func (s *SearchService) RunSearch(ctx context.Context, trigger string, opt *mode
 		if opt.Save {
 			st.JobTitles, st.Locations = strings.Join(titles, ", "), strings.Join(locs, ", ")
 			SettingsService := SettingsServiceInterface(&SettingsService{})
-			if err := SettingsService.SaveSettings(st); err != nil {
+			if err := SettingsService.SaveSettings(userId, st); err != nil {
 				return nil, err
 			}
 		}
@@ -126,7 +128,7 @@ func (s *SearchService) RunSearch(ctx context.Context, trigger string, opt *mode
 
 	res := &models.SearchResult{Errors: []string{}, BySource: map[string]int{}}
 	SearchRunRepo := mrepo.SearchRunRepositoryInterface(&mrepo.SearchRunRepository{})
-	runId, _ := SearchRunRepo.AddNewSearchRun(trigger)
+	runId, _ := SearchRunRepo.AddNewSearchRun(userId, trigger)
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
 
 	seen := map[string]bool{}
@@ -175,14 +177,14 @@ func (s *SearchService) RunSearch(ctx context.Context, trigger string, opt *mode
 					res.Matched++
 					res.BySource[p.Source]++
 
-					isNew, err := JobRepo.AddFoundJob(p, score, matched, missing, minYears, inCountry)
+					isNew, err := JobRepo.AddFoundJob(userId, p, score, matched, missing, minYears, inCountry)
 					if err != nil {
 						continue
 					}
 					if isNew {
 						res.New++
 					}
-					JobRepo.MarkJobFoundBy(runId, p.Source, p.ExternalID)
+					JobRepo.MarkJobFoundBy(userId, runId, p.Source, p.ExternalID)
 				}
 			}
 		}

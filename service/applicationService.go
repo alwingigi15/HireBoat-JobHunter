@@ -16,13 +16,13 @@ import (
 )
 
 type ApplicationServiceInterface interface {
-	AddNewApplication(*models.Application) (int64, error)
-	UpdateApplication(int64, *models.Application) error
-	RecordApplication(jobId int64, email, method string) (int64, error)
-	MarkFollowupSent(int64) error
-	FollowupDue() ([]*models.FollowupCandidate, error)
-	ExportCSV(io.Writer) error
-	ExportExcel(io.Writer) error
+	AddNewApplication(userId int64, app *models.Application) (int64, error)
+	UpdateApplication(userId, id int64, app *models.Application) error
+	RecordApplication(userId, jobId int64, email, method string) (int64, error)
+	MarkFollowupSent(userId, id int64) error
+	FollowupDue(userId int64) ([]*models.FollowupCandidate, error)
+	ExportCSV(userId int64, w io.Writer) error
+	ExportExcel(userId int64, w io.Writer) error
 }
 
 // ApplicationService manages your Applications Sheet and follow-up reminders.
@@ -32,7 +32,7 @@ type ApplicationService struct {
 var validApplicationStatus = map[string]bool{"applied": true, "responded": true, "interview": true, "offer": true, "rejected": true, "closed": true}
 
 // AddNewApplication adds a row you typed yourself to the sheet.
-func (s *ApplicationService) AddNewApplication(app *models.Application) (int64, error) {
+func (s *ApplicationService) AddNewApplication(userId int64, app *models.Application) (int64, error) {
 	if strings.TrimSpace(app.Company) == "" {
 		return 0, errors.New("company is required")
 	}
@@ -47,10 +47,10 @@ func (s *ApplicationService) AddNewApplication(app *models.Application) (int64, 
 	}
 	app.JobId = nil
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	return ApplicationRepo.AddNewApplication(app)
+	return ApplicationRepo.AddNewApplication(userId, app)
 }
 
-func (s *ApplicationService) UpdateApplication(id int64, app *models.Application) error {
+func (s *ApplicationService) UpdateApplication(userId, id int64, app *models.Application) error {
 	if !validApplicationStatus[app.Status] {
 		return errors.New("invalid status")
 	}
@@ -58,21 +58,21 @@ func (s *ApplicationService) UpdateApplication(id int64, app *models.Application
 		return errors.New("applied_date must be YYYY-MM-DD")
 	}
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	return ApplicationRepo.UpdateApplication(id, app)
+	return ApplicationRepo.UpdateApplication(userId, id, app)
 }
 
 // RecordApplication adds a job to the sheet (after you emailed HR or applied on the website).
-func (s *ApplicationService) RecordApplication(jobId int64, email, method string) (int64, error) {
+func (s *ApplicationService) RecordApplication(userId, jobId int64, email, method string) (int64, error) {
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	if existing, err := ApplicationRepo.GetApplicationIdByJob(jobId); err == nil {
+	if existing, err := ApplicationRepo.GetApplicationIdByJob(userId, jobId); err == nil {
 		if email != "" {
-			ApplicationRepo.UpdateApplicationEmailIfEmpty(existing, email)
+			ApplicationRepo.UpdateApplicationEmailIfEmpty(userId, existing, email)
 		}
 		return existing, nil
 	}
 
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
-	job, err := JobRepo.GetJobByid(jobId)
+	job, err := JobRepo.GetJobByid(userId, jobId)
 	if err != nil {
 		return 0, errors.New("job not found")
 	}
@@ -82,21 +82,21 @@ func (s *ApplicationService) RecordApplication(jobId int64, email, method string
 	if method == "" {
 		method = "portal"
 	}
-	id, err := ApplicationRepo.AddNewApplication(&models.Application{
+	id, err := ApplicationRepo.AddNewApplication(userId, &models.Application{
 		JobId: &jobId, Company: job.Company, Role: job.Title, CompanyEmail: email, Location: job.Location, Source: job.Source,
 		JobURL: job.URL, AppliedDate: utils.Today(), Method: method, Status: "applied",
 	})
 	if err != nil {
 		return 0, err
 	}
-	JobRepo.UpdateJobStatus(jobId, "applied")
+	JobRepo.UpdateJobStatus(userId, jobId, "applied")
 	return id, nil
 }
 
 // MarkFollowupSent is called after you sent the follow-up email yourself.
-func (s *ApplicationService) MarkFollowupSent(id int64) error {
+func (s *ApplicationService) MarkFollowupSent(userId, id int64) error {
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	ok, err := ApplicationRepo.AddFollowup(id)
+	ok, err := ApplicationRepo.AddFollowup(userId, id)
 	if err != nil {
 		return err
 	}
@@ -107,14 +107,14 @@ func (s *ApplicationService) MarkFollowupSent(id int64) error {
 }
 
 // FollowupDue lists applications without a reply that are due for their 1st (≥ days1) or 2nd (≥ days2) follow-up.
-func (s *ApplicationService) FollowupDue() ([]*models.FollowupCandidate, error) {
+func (s *ApplicationService) FollowupDue(userId int64) ([]*models.FollowupCandidate, error) {
 	SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-	st, err := SettingsRepo.GetSettings()
+	st, err := SettingsRepo.GetSettings(userId)
 	if err != nil {
 		return nil, err
 	}
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	waiting, err := ApplicationRepo.FetchAwaitingApplications()
+	waiting, err := ApplicationRepo.FetchAwaitingApplications(userId)
 	if err != nil {
 		return nil, err
 	}
@@ -147,9 +147,9 @@ func sheetRow(i int, app *models.Application) []string {
 		fmt.Sprint(app.DaysSince), fmt.Sprint(app.FollowupCount), last, app.JobURL, app.Notes}
 }
 
-func (s *ApplicationService) ExportCSV(w io.Writer) error {
+func (s *ApplicationService) ExportCSV(userId int64, w io.Writer) error {
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	list, err := ApplicationRepo.FetchApplications("")
+	list, err := ApplicationRepo.FetchApplications(userId, "")
 	if err != nil {
 		return err
 	}
@@ -162,9 +162,9 @@ func (s *ApplicationService) ExportCSV(w io.Writer) error {
 	return cw.Error()
 }
 
-func (s *ApplicationService) ExportExcel(w io.Writer) error {
+func (s *ApplicationService) ExportExcel(userId int64, w io.Writer) error {
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	list, err := ApplicationRepo.FetchApplications("")
+	list, err := ApplicationRepo.FetchApplications(userId, "")
 	if err != nil {
 		return err
 	}

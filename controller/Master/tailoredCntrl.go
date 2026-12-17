@@ -29,7 +29,7 @@ func (h *TailoredHandler) UpdateTailoredHandler(w http.ResponseWriter, r *http.R
 	}
 
 	TailorService := mservice.TailorServiceInterface(&mservice.TailorService{})
-	tailored, err := TailorService.UpdateTailored(id, objReq.Content)
+	tailored, err := TailorService.UpdateTailored(utils.GetUserId(r), id, objReq.Content)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -46,7 +46,7 @@ func (h *TailoredHandler) TailoredPDFHandler(w http.ResponseWriter, r *http.Requ
 	}
 
 	TailoredRepo := mrepo.TailoredRepositoryInterface(&mrepo.TailoredRepository{})
-	tailored, err := TailoredRepo.GetTailoredByid(id)
+	tailored, err := TailoredRepo.GetTailoredByid(utils.GetUserId(r), id)
 	if err != nil || tailored.PDFPath == "" {
 		utils.HandleError(w, err, "not found", http.StatusNotFound)
 		return

@@ -32,7 +32,7 @@ func (h *JobHandler) FetchJobsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	JobService := mservice.JobServiceInterface(&mservice.JobService{})
-	list, err := JobService.FetchJobs(filter)
+	list, err := JobService.FetchJobs(utils.GetUserId(r), filter)
 	if err != nil {
 		utils.HandleError(w, err, "Failed to fetch jobs", http.StatusInternalServerError)
 		return
@@ -49,7 +49,7 @@ func (h *JobHandler) AddNewJobHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	JobService := mservice.JobServiceInterface(&mservice.JobService{})
-	id, err := JobService.AddNewJob(&objReq)
+	id, err := JobService.AddNewJob(utils.GetUserId(r), &objReq)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -66,7 +66,7 @@ func (h *JobHandler) GetJobByidHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	JobService := mservice.JobServiceInterface(&mservice.JobService{})
-	detail, err := JobService.GetJobDetail(id)
+	detail, err := JobService.GetJobDetail(utils.GetUserId(r), id)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusNotFound)
 		return
@@ -88,7 +88,7 @@ func (h *JobHandler) UpdateJobHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	JobService := mservice.JobServiceInterface(&mservice.JobService{})
-	if err := JobService.UpdateJob(id, &objReq); err != nil {
+	if err := JobService.UpdateJob(utils.GetUserId(r), id, &objReq); err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
 	}
@@ -107,7 +107,7 @@ func (h *JobHandler) SearchJobsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	SearchService := mservice.SearchServiceInterface(&mservice.SearchService{})
-	result, err := SearchService.RunSearch(r.Context(), "manual", &objReq)
+	result, err := SearchService.RunSearch(r.Context(), utils.GetUserId(r), "manual", &objReq)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -118,7 +118,7 @@ func (h *JobHandler) SearchJobsHandler(w http.ResponseWriter, r *http.Request) {
 // FetchSearchRunsHandler: GET /api/search-runs – the last 20 searches.
 func (h *JobHandler) FetchSearchRunsHandler(w http.ResponseWriter, r *http.Request) {
 	SearchRunRepo := mrepo.SearchRunRepositoryInterface(&mrepo.SearchRunRepository{})
-	runs, err := SearchRunRepo.FetchSearchRuns()
+	runs, err := SearchRunRepo.FetchSearchRuns(utils.GetUserId(r))
 	if err != nil {
 		utils.HandleError(w, err, "Failed to fetch searches", http.StatusInternalServerError)
 		return
@@ -135,7 +135,7 @@ func (h *JobHandler) RebuildResumeHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	TailorService := mservice.TailorServiceInterface(&mservice.TailorService{})
-	tailored, err := TailorService.TailorResume(id)
+	tailored, err := TailorService.TailorResume(utils.GetUserId(r), id)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -159,7 +159,7 @@ func (h *JobHandler) JobEmailHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	EmailService := mservice.EmailServiceInterface(&mservice.EmailService{})
-	email, err := EmailService.ApplicationEmail(id, objReq.Resume)
+	email, err := EmailService.ApplicationEmail(utils.GetUserId(r), id, objReq.Resume)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -176,7 +176,7 @@ func (h *JobHandler) FindContactsHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	ContactService := mservice.ContactServiceInterface(&mservice.ContactService{})
-	contacts, err := ContactService.FindContacts(r.Context(), id, r.URL.Query().Get("force") == "1")
+	contacts, err := ContactService.FindContacts(r.Context(), utils.GetUserId(r), id, r.URL.Query().Get("force") == "1")
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -195,7 +195,7 @@ func (h *JobHandler) MarkAppliedHandler(w http.ResponseWriter, r *http.Request) 
 	utils.DecodeBody(r, &objReq) // empty body = applied on the website
 
 	ApplicationService := mservice.ApplicationServiceInterface(&mservice.ApplicationService{})
-	appId, err := ApplicationService.RecordApplication(id, strings.TrimSpace(objReq.Email), objReq.Method)
+	appId, err := ApplicationService.RecordApplication(utils.GetUserId(r), id, strings.TrimSpace(objReq.Email), objReq.Method)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -212,7 +212,7 @@ func (h *JobHandler) InterviewPrepHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	InterviewService := mservice.InterviewServiceInterface(&mservice.InterviewService{})
-	prepId, err := InterviewService.GenerateInterviewPrep(id)
+	prepId, err := InterviewService.GenerateInterviewPrep(utils.GetUserId(r), id)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return

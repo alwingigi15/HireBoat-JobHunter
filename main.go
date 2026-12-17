@@ -1,4 +1,4 @@
-// HireBoat backend – free job search helper (no login, no paid services).
+// HireBoat backend – free job search helper (accounts with login, data stored in PostgreSQL).
 package main
 
 import (
@@ -27,7 +27,7 @@ func main() {
 		log.Fatal("cannot load config:", err)
 	}
 
-	// Open the SQLite database and create / upgrade the tables
+	// Connect to PostgreSQL (settings in .env) and create the tables
 	if _, err := config.DbConnection(); err != nil {
 		log.Fatal("cannot open database:", err)
 	}
@@ -58,12 +58,12 @@ func main() {
 		fmt.Printf("Error walking through routes: %v\n", err)
 	}
 
-	// Only the Vite dev server may call the API from another origin (HireBoat has no login,
-	// so other websites must not be able to read your data).
+	// Only the Vite dev server may call the API from another origin (with the login cookie).
 	myCors := cors.New(cors.Options{
-		AllowedOrigins: []string{"http://localhost:5173", "http://127.0.0.1:5173"},
-		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
-		AllowedHeaders: []string{"Content-Type"},
+		AllowedOrigins:   []string{"http://localhost:5173", "http://127.0.0.1:5173"},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
+		AllowedHeaders:   []string{"Content-Type"},
+		AllowCredentials: true,
 	})
 
 	n := negroni.New(negroni.NewRecovery(), negroni.NewLogger())
@@ -78,7 +78,7 @@ func main() {
 
 	fmt.Printf("HireBoat is running on http://localhost:%s\n", cfg.Port)
 	if cfg.Host != "127.0.0.1" && cfg.Host != "localhost" {
-		log.Printf("WARNING: HOST=%s – other devices on your network can open HireBoat (there is no login)", cfg.Host)
+		log.Printf("NOTE: HOST=%s – other devices on your network can open HireBoat (they need an account to see anything)", cfg.Host)
 	}
 	if err := server.ListenAndServe(); err != nil {
 		fmt.Println("Error:", err)

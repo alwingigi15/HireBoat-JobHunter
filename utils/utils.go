@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -64,7 +65,44 @@ func Today() string {
 	return time.Now().In(config.Location()).Format("2006-01-02")
 }
 
-// BoolToInt stores a bool in SQLite (1 / 0).
+// ---------------- Logged-in user ----------------
+
+type ctxKey int
+
+const userIdKey ctxKey = 1
+
+// SessionCookie is the name of the login cookie.
+const SessionCookie = "hb_session"
+
+// WithUserId stores the logged-in user in the request context (done by the auth middleware).
+func WithUserId(r *http.Request, userId int64) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), userIdKey, userId))
+}
+
+// GetUserId returns the logged-in user of the request (0 if the route is not behind the auth middleware).
+func GetUserId(r *http.Request) int64 {
+	id, _ := r.Context().Value(userIdKey).(int64)
+	return id
+}
+
+// SetSessionCookie sends the login cookie (HttpOnly: JavaScript can't read it). maxAge < 0 deletes it.
+func SetSessionCookie(w http.ResponseWriter, token string, maxAge int) {
+	secure := false
+	if cfg, err := config.LoadConfig(); err == nil {
+		secure = cfg.CookieSecure
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookie,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// BoolToInt stores a bool as 1 / 0.
 func BoolToInt(b bool) int {
 	if b {
 		return 1

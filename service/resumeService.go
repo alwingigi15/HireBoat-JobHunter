@@ -16,16 +16,16 @@ import (
 )
 
 type ResumeServiceInterface interface {
-	UploadResume(filename string, data []byte) (*models.Resume, error)
-	UpdateResume(*models.ResumeUpdateRequest) (*models.Resume, error)
-	SaveResumeVersion(filename, filePath, content, note string, extraSkills []string) (*models.Resume, error)
+	UploadResume(userId int64, filename string, data []byte) (*models.Resume, error)
+	UpdateResume(userId int64, req *models.ResumeUpdateRequest) (*models.Resume, error)
+	SaveResumeVersion(userId int64, filename, filePath, content, note string, extraSkills []string) (*models.Resume, error)
 }
 
 type ResumeService struct {
 }
 
 // UploadResume reads a PDF/DOCX/TXT résumé, keeps the file and saves its text as a new version.
-func (s *ResumeService) UploadResume(filename string, data []byte) (*models.Resume, error) {
+func (s *ResumeService) UploadResume(userId int64, filename string, data []byte) (*models.Resume, error) {
 	text, err := resume.ExtractText(filename, data)
 	if err != nil {
 		return nil, err
@@ -40,13 +40,13 @@ func (s *ResumeService) UploadResume(filename string, data []byte) (*models.Resu
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return nil, err
 	}
-	return s.SaveResumeVersion(filename, path, text, "Uploaded "+filename, nil)
+	return s.SaveResumeVersion(userId, filename, path, text, "Uploaded "+filename, nil)
 }
 
 // UpdateResume creates a new version from edited text and/or newly learned skills.
-func (s *ResumeService) UpdateResume(req *models.ResumeUpdateRequest) (*models.Resume, error) {
+func (s *ResumeService) UpdateResume(userId int64, req *models.ResumeUpdateRequest) (*models.Resume, error) {
 	ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-	cur, _ := ResumeRepo.GetCurrentResume()
+	cur, _ := ResumeRepo.GetCurrentResume(userId)
 	content, filename := req.Content, "edited-resume.txt"
 	if cur != nil {
 		filename = cur.Filename
@@ -78,13 +78,13 @@ func (s *ResumeService) UpdateResume(req *models.ResumeUpdateRequest) (*models.R
 			note = "Added skills: " + strings.Join(req.AddSkills, ", ")
 		}
 	}
-	return s.SaveResumeVersion(filename, "", content, note, req.AddSkills)
+	return s.SaveResumeVersion(userId, filename, "", content, note, req.AddSkills)
 }
 
 // SaveResumeVersion stores a new résumé version and makes it current.
 // On the first upload it also pre-fills your profile (name, email, phone) and suggests job titles,
 // and it re-scores every saved job against the new skills.
-func (s *ResumeService) SaveResumeVersion(filename, filePath, content, note string, extraSkills []string) (*models.Resume, error) {
+func (s *ResumeService) SaveResumeVersion(userId int64, filename, filePath, content, note string, extraSkills []string) (*models.Resume, error) {
 	content = resume.Structure(strings.TrimSpace(content))
 	if content == "" {
 		return nil, errors.New("résumé text is empty")
@@ -92,17 +92,17 @@ func (s *ResumeService) SaveResumeVersion(filename, filePath, content, note stri
 	skills := resume.MergeSkills(resume.DetectSkills(content), extraSkills)
 
 	ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-	if err := ResumeRepo.AddNewResumeVersion(filename, filePath, content, skills, note); err != nil {
+	if err := ResumeRepo.AddNewResumeVersion(userId, filename, filePath, content, skills, note); err != nil {
 		return nil, err
 	}
-	s.prefillProfile(content, skills)
-	s.rescoreJobs(skills)
-	return ResumeRepo.GetCurrentResume()
+	s.prefillProfile(userId, content, skills)
+	s.rescoreJobs(userId, skills)
+	return ResumeRepo.GetCurrentResume(userId)
 }
 
-func (s *ResumeService) prefillProfile(content string, skills []string) {
+func (s *ResumeService) prefillProfile(userId int64, content string, skills []string) {
 	SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-	st, err := SettingsRepo.GetSettings()
+	st, err := SettingsRepo.GetSettings(userId)
 	if err != nil {
 		return
 	}
@@ -133,23 +133,23 @@ func (s *ResumeService) prefillProfile(content string, skills []string) {
 	}
 	if changed {
 		SettingsService := SettingsServiceInterface(&SettingsService{})
-		SettingsService.SaveSettings(st)
+		SettingsService.SaveSettings(userId, st)
 	}
 }
 
-func (s *ResumeService) rescoreJobs(skills []string) {
+func (s *ResumeService) rescoreJobs(userId int64, skills []string) {
 	var titles []string
 	SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-	if st, err := SettingsRepo.GetSettings(); err == nil {
+	if st, err := SettingsRepo.GetSettings(userId); err == nil {
 		titles = utils.SplitCSV(st.JobTitles)
 	}
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
-	jobs, err := JobRepo.FetchJobsForRescore()
+	jobs, err := JobRepo.FetchJobsForRescore(userId)
 	if err != nil {
 		return
 	}
 	for _, job := range jobs {
 		score, matched, missing := resume.Match(skills, job.Title, job.Description, titles)
-		JobRepo.UpdateJobScore(job.Id, score, matched, missing)
+		JobRepo.UpdateJobScore(userId, job.Id, score, matched, missing)
 	}
 }

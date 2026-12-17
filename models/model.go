@@ -2,6 +2,28 @@ package models
 
 import "encoding/json"
 
+// ---------------- Accounts (login / register) ----------------
+
+// User is an account. The password is only stored as a bcrypt hash and never sent to the browser.
+type User struct {
+	Id           int64  `json:"id"`
+	Name         string `json:"name"`
+	Email        string `json:"email"`
+	PasswordHash string `json:"-"`
+	CreatedAt    string `json:"created_at"`
+}
+
+type RegisterRequest struct {
+	Name     string `json:"name"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type LoginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
 // ---------------- Profile & settings ----------------
 
 type Settings struct {

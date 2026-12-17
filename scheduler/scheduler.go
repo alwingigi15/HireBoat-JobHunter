@@ -17,20 +17,24 @@ func Start(cfg *config.Config) *cron.Cron {
 	c := cron.New(cron.WithLocation(config.Location()))
 	search := func(trigger string) func() {
 		return func() {
+			// Search for every account that has "automatic searches" turned on (one after the other).
 			SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-			st, err := SettingsRepo.GetSettings()
-			if err != nil || !st.AutoSearch {
-				return
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-			defer cancel()
-			SearchService := mservice.SearchServiceInterface(&mservice.SearchService{})
-			res, err := SearchService.RunSearch(ctx, trigger, nil)
+			userIds, err := SettingsRepo.FetchAutoSearchUserIds()
 			if err != nil {
 				log.Printf("[scheduler] %s search: %v", trigger, err)
 				return
 			}
-			log.Printf("[scheduler] %s search: found=%d matched=%d new=%d", trigger, res.Found, res.Matched, res.New)
+			SearchService := mservice.SearchServiceInterface(&mservice.SearchService{})
+			for _, userId := range userIds {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+				res, err := SearchService.RunSearch(ctx, userId, trigger, nil)
+				cancel()
+				if err != nil {
+					log.Printf("[scheduler] %s search (user %d): %v", trigger, userId, err)
+					continue
+				}
+				log.Printf("[scheduler] %s search (user %d): found=%d matched=%d new=%d", trigger, userId, res.Found, res.Matched, res.New)
+			}
 		}
 	}
 	for _, j := range []struct{ spec, name, trigger string }{

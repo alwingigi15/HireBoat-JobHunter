@@ -9,15 +9,22 @@ import (
 	"github.com/spf13/viper"
 )
 
-// HireBoat runs as a personal, single-user app: there is no login, everything belongs to user 1.
-const LocalUserID int64 = 1
-
 type Config struct {
-	Host     string `mapstructure:"HOST"` // 127.0.0.1 = only this computer can open the app (there is no login)
+	Host     string `mapstructure:"HOST"` // 127.0.0.1 = only this computer can open the app
 	Port     string `mapstructure:"PORT"`
-	DataDir  string `mapstructure:"DATA_DIR"`
-	DBPath   string `mapstructure:"DB_PATH"`
+	DataDir  string `mapstructure:"DATA_DIR"` // uploaded résumés and generated PDFs
 	Timezone string `mapstructure:"TIMEZONE"`
+
+	// PostgreSQL – every account, job, résumé, application… is stored here
+	DBHost     string `mapstructure:"DB_HOST"`
+	DBUser     string `mapstructure:"DB_USER"`
+	DBPassword string `mapstructure:"DB_PASSWORD"`
+	DBName     string `mapstructure:"DB_NAME"`
+	DBPort     string `mapstructure:"DB_PORT"`
+	SSLMode    string `mapstructure:"SSL_MODE"`
+
+	// Login: set COOKIE_SECURE=true when HireBoat is served over https
+	CookieSecure bool `mapstructure:"COOKIE_SECURE"`
 
 	// Job sources (all free)
 	JSearchKey      string `mapstructure:"JSEARCH_API_KEY"` // RapidAPI key for JSearch (LinkedIn, Indeed, Naukri, Glassdoor via Google for Jobs)
@@ -55,7 +62,9 @@ func LoadConfig() (*Config, error) {
 func readConfig() (*Config, error) {
 	v := viper.New()
 	defaults := map[string]any{
-		"HOST": "127.0.0.1", "PORT": "8082", "DATA_DIR": "./data", "DB_PATH": "", "TIMEZONE": "Asia/Kolkata",
+		"HOST": "127.0.0.1", "PORT": "8082", "DATA_DIR": "./data", "TIMEZONE": "Asia/Kolkata",
+		"DB_HOST": "localhost", "DB_USER": "postgres", "DB_PASSWORD": "", "DB_NAME": "hire_boat", "DB_PORT": "5432", "SSL_MODE": "disable",
+		"COOKIE_SECURE":   false,
 		"JSEARCH_API_KEY": "", "ADZUNA_APP_ID": "", "ADZUNA_APP_KEY": "", "ADZUNA_COUNTRY": "in",
 		"ENABLE_REMOTIVE": true, "ENABLE_HIMALAYAS": true, "ENABLE_JOBICY": true, "COUNTRY": "India",
 		"MORNING_CRON": "0 8 * * *", "EVENING_CRON": "0 18 * * *", "MATCH_THRESHOLD": 0.35,
@@ -78,21 +87,7 @@ func readConfig() (*Config, error) {
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, err
 	}
-	if cfg.DBPath == "" {
-		cfg.DBPath = defaultDBPath(cfg.DataDir)
-	}
 	return &cfg, nil
-}
-
-// defaultDBPath: the app used to be called YeahMyJob – keep using its database file if it exists, so no data is lost.
-func defaultDBPath(dataDir string) string {
-	db := dataDir + "/hireboat.db"
-	if _, err := os.Stat(db); err != nil {
-		if _, err := os.Stat(dataDir + "/yeahmyjob-local.db"); err == nil {
-			return dataDir + "/yeahmyjob-local.db"
-		}
-	}
-	return db
 }
 
 // Location is the time zone used for "today", the dashboard and the automatic searches.

@@ -14,7 +14,7 @@ type InterviewHandler struct {
 // FetchInterviewPrepHandler: GET /api/interview-preps
 func (h *InterviewHandler) FetchInterviewPrepHandler(w http.ResponseWriter, r *http.Request) {
 	InterviewRepo := mrepo.InterviewRepositoryInterface(&mrepo.InterviewRepository{})
-	preps, err := InterviewRepo.FetchInterviewPreps()
+	preps, err := InterviewRepo.FetchInterviewPreps(utils.GetUserId(r))
 	if err != nil {
 		utils.HandleError(w, err, "Failed to fetch interview preparations", http.StatusInternalServerError)
 		return
@@ -31,7 +31,7 @@ func (h *InterviewHandler) GetInterviewPrepByidHandler(w http.ResponseWriter, r 
 	}
 
 	InterviewRepo := mrepo.InterviewRepositoryInterface(&mrepo.InterviewRepository{})
-	prep, err := InterviewRepo.GetInterviewPrepByid(id)
+	prep, err := InterviewRepo.GetInterviewPrepByid(utils.GetUserId(r), id)
 	if err != nil {
 		utils.HandleError(w, err, "not found", http.StatusNotFound)
 		return
@@ -48,7 +48,7 @@ func (h *InterviewHandler) DeleteInterviewPrepHandler(w http.ResponseWriter, r *
 	}
 
 	InterviewRepo := mrepo.InterviewRepositoryInterface(&mrepo.InterviewRepository{})
-	if err := InterviewRepo.DeleteInterviewPrep(id); err != nil {
+	if err := InterviewRepo.DeleteInterviewPrep(utils.GetUserId(r), id); err != nil {
 		utils.HandleError(w, err, "Failed to delete interview preparation", http.StatusInternalServerError)
 		return
 	}

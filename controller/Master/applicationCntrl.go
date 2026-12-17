@@ -17,7 +17,7 @@ type ApplicationHandler struct {
 // FetchApplicationHandler: GET /api/applications?status=
 func (h *ApplicationHandler) FetchApplicationHandler(w http.ResponseWriter, r *http.Request) {
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	list, err := ApplicationRepo.FetchApplications(r.URL.Query().Get("status"))
+	list, err := ApplicationRepo.FetchApplications(utils.GetUserId(r), r.URL.Query().Get("status"))
 	if err != nil {
 		utils.HandleError(w, err, "Failed to fetch applications", http.StatusInternalServerError)
 		return
@@ -34,7 +34,7 @@ func (h *ApplicationHandler) AddNewApplicationHandler(w http.ResponseWriter, r *
 	}
 
 	ApplicationService := mservice.ApplicationServiceInterface(&mservice.ApplicationService{})
-	id, err := ApplicationService.AddNewApplication(&objReq)
+	id, err := ApplicationService.AddNewApplication(utils.GetUserId(r), &objReq)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -56,7 +56,7 @@ func (h *ApplicationHandler) UpdateApplicationHandler(w http.ResponseWriter, r *
 	}
 
 	ApplicationService := mservice.ApplicationServiceInterface(&mservice.ApplicationService{})
-	if err := ApplicationService.UpdateApplication(id, &objReq); err != nil {
+	if err := ApplicationService.UpdateApplication(utils.GetUserId(r), id, &objReq); err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
 	}
@@ -72,7 +72,7 @@ func (h *ApplicationHandler) DeleteApplicationHandler(w http.ResponseWriter, r *
 	}
 
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	if err := ApplicationRepo.DeleteApplication(id); err != nil {
+	if err := ApplicationRepo.DeleteApplication(utils.GetUserId(r), id); err != nil {
 		utils.HandleError(w, err, "Failed to delete application", http.StatusInternalServerError)
 		return
 	}
@@ -87,14 +87,14 @@ func (h *ApplicationHandler) ExportApplicationHandler(w http.ResponseWriter, r *
 	if r.URL.Query().Get("format") == "csv" {
 		w.Header().Set("Content-Type", "text/csv")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="HireBoat_Applications_%s.csv"`, stamp))
-		if err := ApplicationService.ExportCSV(w); err != nil {
+		if err := ApplicationService.ExportCSV(utils.GetUserId(r), w); err != nil {
 			utils.HandleError(w, err, "Failed to export applications", http.StatusInternalServerError)
 		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="HireBoat_Applications_%s.xlsx"`, stamp))
-	if err := ApplicationService.ExportExcel(w); err != nil {
+	if err := ApplicationService.ExportExcel(utils.GetUserId(r), w); err != nil {
 		utils.HandleError(w, err, "Failed to export applications", http.StatusInternalServerError)
 	}
 }
@@ -108,7 +108,7 @@ func (h *ApplicationHandler) FollowupEmailHandler(w http.ResponseWriter, r *http
 	}
 
 	EmailService := mservice.EmailServiceInterface(&mservice.EmailService{})
-	email, err := EmailService.FollowupEmail(id)
+	email, err := EmailService.FollowupEmail(utils.GetUserId(r), id)
 	if err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
@@ -125,7 +125,7 @@ func (h *ApplicationHandler) FollowupSentHandler(w http.ResponseWriter, r *http.
 	}
 
 	ApplicationService := mservice.ApplicationServiceInterface(&mservice.ApplicationService{})
-	if err := ApplicationService.MarkFollowupSent(id); err != nil {
+	if err := ApplicationService.MarkFollowupSent(utils.GetUserId(r), id); err != nil {
 		utils.HandleError(w, err, "", http.StatusBadRequest)
 		return
 	}
@@ -135,7 +135,7 @@ func (h *ApplicationHandler) FollowupSentHandler(w http.ResponseWriter, r *http.
 // FollowupDueHandler: GET /api/followups/due
 func (h *ApplicationHandler) FollowupDueHandler(w http.ResponseWriter, r *http.Request) {
 	ApplicationService := mservice.ApplicationServiceInterface(&mservice.ApplicationService{})
-	due, err := ApplicationService.FollowupDue()
+	due, err := ApplicationService.FollowupDue(utils.GetUserId(r))
 	if err != nil {
 		utils.HandleError(w, err, "Failed to fetch follow-ups", http.StatusInternalServerError)
 		return

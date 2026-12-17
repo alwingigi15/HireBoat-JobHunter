@@ -11,8 +11,8 @@ import (
 )
 
 type EmailServiceInterface interface {
-	ApplicationEmail(jobId int64, resumeText string) (*models.EmailText, error)
-	FollowupEmail(applicationId int64) (*models.EmailText, error)
+	ApplicationEmail(userId, jobId int64, resumeText string) (*models.EmailText, error)
+	FollowupEmail(userId, applicationId int64) (*models.EmailText, error)
 }
 
 // EmailService writes ready-to-copy email texts (no AI, no sending). You copy them into Gmail/Outlook,
@@ -49,24 +49,24 @@ func nice(items []string) string {
 
 // ApplicationEmail writes the application email from the résumé you'll attach, so the email always matches it:
 // resumeText (unsaved edits) if given, else the saved résumé for this job, else your master résumé.
-func (s *EmailService) ApplicationEmail(jobId int64, resumeText string) (*models.EmailText, error) {
+func (s *EmailService) ApplicationEmail(userId, jobId int64, resumeText string) (*models.EmailText, error) {
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
-	job, err := JobRepo.GetJobByid(jobId)
+	job, err := JobRepo.GetJobByid(userId, jobId)
 	if err != nil {
 		return nil, errors.New("job not found")
 	}
 	SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-	st, err := SettingsRepo.GetSettings()
+	st, err := SettingsRepo.GetSettings(userId)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(resumeText) == "" {
 		TailoredRepo := mrepo.TailoredRepositoryInterface(&mrepo.TailoredRepository{})
-		resumeText = TailoredRepo.GetTailoredContentForJob(jobId)
+		resumeText = TailoredRepo.GetTailoredContentForJob(userId, jobId)
 	}
 	if strings.TrimSpace(resumeText) == "" {
 		ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-		if cur, err := ResumeRepo.GetCurrentResume(); err == nil {
+		if cur, err := ResumeRepo.GetCurrentResume(userId); err == nil {
 			resumeText = cur.Content
 		}
 	}
@@ -122,14 +122,14 @@ func (s *EmailService) ApplicationEmail(jobId int64, resumeText string) (*models
 }
 
 // FollowupEmail writes the 1st or 2nd follow-up email for an application without a reply.
-func (s *EmailService) FollowupEmail(applicationId int64) (*models.EmailText, error) {
+func (s *EmailService) FollowupEmail(userId, applicationId int64) (*models.EmailText, error) {
 	ApplicationRepo := mrepo.ApplicationRepositoryInterface(&mrepo.ApplicationRepository{})
-	app, err := ApplicationRepo.GetApplicationByid(applicationId)
+	app, err := ApplicationRepo.GetApplicationByid(userId, applicationId)
 	if err != nil {
 		return nil, errors.New("application not found")
 	}
 	SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-	st, err := SettingsRepo.GetSettings()
+	st, err := SettingsRepo.GetSettings(userId)
 	if err != nil {
 		return nil, err
 	}

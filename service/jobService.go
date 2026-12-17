@@ -11,10 +11,10 @@ import (
 )
 
 type JobServiceInterface interface {
-	FetchJobs(models.JobFilter) (*models.JobList, error)
-	GetJobDetail(int64) (*models.JobDetail, error)
-	AddNewJob(*models.JobRequest) (int64, error)
-	UpdateJob(int64, *models.JobUpdateRequest) error
+	FetchJobs(userId int64, filter models.JobFilter) (*models.JobList, error)
+	GetJobDetail(userId, id int64) (*models.JobDetail, error)
+	AddNewJob(userId int64, req *models.JobRequest) (int64, error)
+	UpdateJob(userId, id int64, req *models.JobUpdateRequest) error
 }
 
 type JobService struct {
@@ -22,17 +22,17 @@ type JobService struct {
 
 var validJobStatus = map[string]bool{"new": true, "tailored": true, "applied": true, "ignored": true}
 
-func (s *JobService) FetchJobs(filter models.JobFilter) (*models.JobList, error) {
+func (s *JobService) FetchJobs(userId int64, filter models.JobFilter) (*models.JobList, error) {
 	SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-	if st, err := SettingsRepo.GetSettings(); err == nil {
+	if st, err := SettingsRepo.GetSettings(userId); err == nil {
 		filter.OnlyCountry = st.OnlyCountry // setting: only jobs in your country
 	}
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
-	jobs, err := JobRepo.FetchJobs(filter)
+	jobs, err := JobRepo.FetchJobs(userId, filter)
 	if err != nil {
 		return nil, err
 	}
-	sources, _ := JobRepo.FetchJobSources()
+	sources, _ := JobRepo.FetchJobSources(userId)
 	if sources == nil {
 		sources = []string{}
 	}
@@ -41,9 +41,9 @@ func (s *JobService) FetchJobs(filter models.JobFilter) (*models.JobList, error)
 
 // GetJobDetail returns the job, its job-specific résumé (made automatically the first time),
 // the skills and key points of the job description, and the company contacts.
-func (s *JobService) GetJobDetail(id int64) (*models.JobDetail, error) {
+func (s *JobService) GetJobDetail(userId, id int64) (*models.JobDetail, error) {
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
-	job, err := JobRepo.GetJobByid(id)
+	job, err := JobRepo.GetJobByid(userId, id)
 	if err != nil {
 		return nil, errors.New("job not found")
 	}
@@ -57,21 +57,21 @@ func (s *JobService) GetJobDetail(id int64) (*models.JobDetail, error) {
 		Job:       job,
 		JDSkills:  skills,
 		KeyPoints: resume.KeyPoints(job.Description, 10),
-		Contacts:  JobRepo.GetJobContacts(id),
+		Contacts:  JobRepo.GetJobContacts(userId, id),
 	}
 
 	TailorService := TailorServiceInterface(&TailorService{})
-	if t, err := TailorService.TailoredForJob(id); err == nil {
+	if t, err := TailorService.TailoredForJob(userId, id); err == nil {
 		detail.Tailored = t
 	} else {
 		detail.TailoredError = err.Error()
 	}
-	detail.PrepId, detail.ApplicationId = JobRepo.GetJobPrepAndApplication(id)
+	detail.PrepId, detail.ApplicationId = JobRepo.GetJobPrepAndApplication(userId, id)
 	return detail, nil
 }
 
 // AddNewJob saves a job you found yourself and scores it against your résumé.
-func (s *JobService) AddNewJob(req *models.JobRequest) (int64, error) {
+func (s *JobService) AddNewJob(userId int64, req *models.JobRequest) (int64, error) {
 	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Company) == "" {
 		return 0, errors.New("title and company are required")
 	}
@@ -85,32 +85,32 @@ func (s *JobService) AddNewJob(req *models.JobRequest) (int64, error) {
 
 	var skills, titles []string
 	ResumeRepo := mrepo.ResumeRepositoryInterface(&mrepo.ResumeRepository{})
-	if cur, err := ResumeRepo.GetCurrentResume(); err == nil {
+	if cur, err := ResumeRepo.GetCurrentResume(userId); err == nil {
 		skills = cur.Skills
 	}
 	SettingsRepo := mrepo.SettingsRepositoryInterface(&mrepo.SettingsRepository{})
-	if st, err := SettingsRepo.GetSettings(); err == nil {
+	if st, err := SettingsRepo.GetSettings(userId); err == nil {
 		titles = utils.SplitCSV(st.JobTitles)
 	}
 	score, matched, missing := resume.Match(skills, req.Title, req.Description, titles)
 
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
-	return JobRepo.AddNewJob(req, score, matched, missing, resume.RequiredYears(req.Description))
+	return JobRepo.AddNewJob(userId, req, score, matched, missing, resume.RequiredYears(req.Description))
 }
 
 // UpdateJob changes the status, HR email, company website or LinkedIn page of a job.
-func (s *JobService) UpdateJob(id int64, req *models.JobUpdateRequest) error {
+func (s *JobService) UpdateJob(userId, id int64, req *models.JobUpdateRequest) error {
 	JobRepo := mrepo.JobRepositoryInterface(&mrepo.JobRepository{})
 	if req.Status != nil {
 		if !validJobStatus[*req.Status] {
 			return errors.New("invalid status")
 		}
-		if err := JobRepo.UpdateJobStatus(id, *req.Status); err != nil {
+		if err := JobRepo.UpdateJobStatus(userId, id, *req.Status); err != nil {
 			return err
 		}
 	}
 	if req.ApplyEmail != nil {
-		if err := JobRepo.UpdateJobApplyEmail(id, strings.TrimSpace(*req.ApplyEmail)); err != nil {
+		if err := JobRepo.UpdateJobApplyEmail(userId, id, strings.TrimSpace(*req.ApplyEmail)); err != nil {
 			return err
 		}
 	}
@@ -122,5 +122,5 @@ func (s *JobService) UpdateJob(id int64, req *models.JobUpdateRequest) error {
 		linkedin := NormalizeURL(*req.CompanyLinkedIn)
 		req.CompanyLinkedIn = &linkedin
 	}
-	return JobRepo.UpdateJobCompany(id, req.CompanyWebsite, req.CompanyLinkedIn)
+	return JobRepo.UpdateJobCompany(userId, id, req.CompanyWebsite, req.CompanyLinkedIn)
 }

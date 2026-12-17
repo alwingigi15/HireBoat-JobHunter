@@ -15,31 +15,31 @@ import (
 )
 
 type JobRepositoryInterface interface {
-	FetchJobs(models.JobFilter) ([]*models.Job, error)
-	FetchJobSources() ([]string, error)
-	GetJobByid(int64) (*models.Job, error)
-	AddNewJob(job *models.JobRequest, score float64, matched, missing []string, minYears int) (int64, error)
-	AddFoundJob(p jobsources.Posting, score float64, matched, missing []string, minYears int, inCountry bool) (bool, error)
-	MarkJobFoundBy(runId int64, source, externalId string)
-	UpdateJobStatus(id int64, status string) error
-	MarkJobTailored(id int64)
-	UpdateJobApplyEmail(id int64, email string) error
-	UpdateJobCompany(id int64, website, linkedin *string) error
-	FetchJobsForRescore() ([]*models.Job, error)
-	UpdateJobScore(id int64, score float64, matched, missing []string)
+	FetchJobs(userId int64, f models.JobFilter) ([]*models.Job, error)
+	FetchJobSources(userId int64) ([]string, error)
+	GetJobByid(userId, id int64) (*models.Job, error)
+	AddNewJob(userId int64, job *models.JobRequest, score float64, matched, missing []string, minYears int) (int64, error)
+	AddFoundJob(userId int64, p jobsources.Posting, score float64, matched, missing []string, minYears int, inCountry bool) (bool, error)
+	MarkJobFoundBy(userId, runId int64, source, externalId string)
+	UpdateJobStatus(userId, id int64, status string) error
+	MarkJobTailored(userId, id int64)
+	UpdateJobApplyEmail(userId, id int64, email string) error
+	UpdateJobCompany(userId, id int64, website, linkedin *string) error
+	FetchJobsForRescore(userId int64) ([]*models.Job, error)
+	UpdateJobScore(userId, id int64, score float64, matched, missing []string)
 	FetchJobsWithoutCountry() ([]*models.Job, error)
 	UpdateJobInCountry(id int64, inCountry bool)
-	GetJobContacts(id int64) *models.CompanyContacts
-	GetCompanyContacts(excludeJobId int64, company string) (*models.CompanyContacts, error)
-	SaveJobContacts(id int64, contacts *models.CompanyContacts) error
-	GetJobPrepAndApplication(id int64) (prepId, applicationId *int64)
+	GetJobContacts(userId, id int64) *models.CompanyContacts
+	GetCompanyContacts(userId, excludeJobId int64, company string) (*models.CompanyContacts, error)
+	SaveJobContacts(userId, id int64, contacts *models.CompanyContacts) error
+	GetJobPrepAndApplication(userId, id int64) (prepId, applicationId *int64)
 }
 
 type JobRepository struct {
 }
 
 const jobColumns = `j.id, j.source, j.title, j.company, j.location, j.url, j.apply_email, j.posted_at, j.match_score, j.matched_skills, j.missing_skills,
-	j.status, j.found_at, j.min_years,
+	j.status, to_char(j.found_at, 'YYYY-MM-DD HH24:MI:SS'), j.min_years,
 	EXISTS(SELECT 1 FROM tailored_resumes t WHERE t.job_id = j.id), EXISTS(SELECT 1 FROM interview_preps p WHERE p.job_id = j.id)`
 
 func scanJob(sc interface{ Scan(...any) error }) (*models.Job, error) {
@@ -55,42 +55,42 @@ func scanJob(sc interface{ Scan(...any) error }) (*models.Job, error) {
 }
 
 // FetchJobs lists jobs for the Jobs page (max 500).
-func (r *JobRepository) FetchJobs(f models.JobFilter) ([]*models.Job, error) {
+func (r *JobRepository) FetchJobs(userId int64, f models.JobFilter) ([]*models.Job, error) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return nil, err
 	}
 
-	where := []string{"j.user_id = ?"}
-	args := []any{config.LocalUserID}
+	args := []any{userId}
+	where := []string{"j.user_id = $1"}
+	// arg adds a query argument and returns its placeholder ($2, $3, …)
+	arg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
 	switch f.Status {
 	case "":
 		where = append(where, "j.status <> 'ignored'")
 	case "all":
 	default:
-		where = append(where, "j.status = ?")
-		args = append(args, f.Status)
+		where = append(where, "j.status = "+arg(f.Status))
 	}
 	if f.Source != "" {
-		where = append(where, "j.source = ?")
-		args = append(args, f.Source)
+		where = append(where, "j.source = "+arg(f.Source))
 	}
 	if f.Query != "" {
-		where = append(where, "(j.title LIKE ? OR j.company LIKE ? OR j.location LIKE ?)")
-		like := "%" + f.Query + "%"
-		args = append(args, like, like, like)
+		like := arg("%" + f.Query + "%")
+		where = append(where, "(j.title ILIKE "+like+" OR j.company ILIKE "+like+" OR j.location ILIKE "+like+")")
 	}
 	if f.MinScore > 0 {
-		where = append(where, "j.match_score >= ?")
-		args = append(args, f.MinScore)
+		where = append(where, "j.match_score >= "+arg(f.MinScore))
 	}
 	if f.OnlyCountry {
 		where = append(where, "(j.in_country <> 0 OR j.status = 'applied')") // always keep jobs you applied to
 	}
 	if f.RunId > 0 {
-		where = append(where, "j.last_run_id = ?")
-		args = append(args, f.RunId)
+		where = append(where, "j.last_run_id = "+arg(f.RunId))
 	}
 	if f.HasEmail {
 		where = append(where, "j.apply_email <> ''")
@@ -110,21 +110,24 @@ func (r *JobRepository) FetchJobs(f models.JobFilter) ([]*models.Job, error) {
 
 	jobs := []*models.Job{}
 	for rows.Next() {
-		if job, err := scanJob(rows); err == nil {
-			jobs = append(jobs, job)
+		job, err := scanJob(rows)
+		if err != nil {
+			log.Println("Error scanning job:", err)
+			continue
 		}
+		jobs = append(jobs, job)
 	}
-	return jobs, nil
+	return jobs, rows.Err()
 }
 
-func (r *JobRepository) FetchJobSources() ([]string, error) {
+func (r *JobRepository) FetchJobSources(userId int64) ([]string, error) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return nil, err
 	}
 
-	rows, err := myDb.Query(`SELECT DISTINCT source FROM jobs WHERE user_id = ? ORDER BY source`, config.LocalUserID)
+	rows, err := myDb.Query(`SELECT DISTINCT source FROM jobs WHERE user_id = $1 ORDER BY source`, userId)
 	if err != nil {
 		return nil, err
 	}
@@ -132,30 +135,31 @@ func (r *JobRepository) FetchJobSources() ([]string, error) {
 	sources := []string{}
 	for rows.Next() {
 		var s string
-		rows.Scan(&s)
-		sources = append(sources, s)
+		if rows.Scan(&s) == nil {
+			sources = append(sources, s)
+		}
 	}
-	return sources, nil
+	return sources, rows.Err()
 }
 
 // GetJobByid returns one job including its full description.
-func (r *JobRepository) GetJobByid(id int64) (*models.Job, error) {
+func (r *JobRepository) GetJobByid(userId, id int64) (*models.Job, error) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return nil, err
 	}
 
-	job, err := scanJob(myDb.QueryRow(`SELECT `+jobColumns+` FROM jobs j WHERE j.id = ? AND j.user_id = ?`, id, config.LocalUserID))
+	job, err := scanJob(myDb.QueryRow(`SELECT `+jobColumns+` FROM jobs j WHERE j.id = $1 AND j.user_id = $2`, id, userId))
 	if err != nil {
 		return nil, err
 	}
-	myDb.QueryRow(`SELECT description FROM jobs WHERE id = ?`, id).Scan(&job.Description)
+	myDb.QueryRow(`SELECT description FROM jobs WHERE id = $1 AND user_id = $2`, id, userId).Scan(&job.Description)
 	return job, nil
 }
 
 // AddNewJob saves a job you found yourself.
-func (r *JobRepository) AddNewJob(job *models.JobRequest, score float64, matched, missing []string, minYears int) (int64, error) {
+func (r *JobRepository) AddNewJob(userId int64, job *models.JobRequest, score float64, matched, missing []string, minYears int) (int64, error) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
@@ -164,28 +168,30 @@ func (r *JobRepository) AddNewJob(job *models.JobRequest, score float64, matched
 
 	query := `INSERT INTO jobs (user_id, source, external_id, title, company, location, description, url, apply_email, posted_at,
 		match_score, matched_skills, missing_skills, min_years, in_country)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
-	res, err := myDb.Exec(query, config.LocalUserID, job.Source, fmt.Sprintf("manual-%d", time.Now().UnixNano()), job.Title, job.Company,
-		job.Location, job.Description, job.URL, job.ApplyEmail, utils.Today(), score, utils.ToJSON(matched), utils.ToJSON(missing), minYears)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1) RETURNING id`
+	var id int64
+	err = myDb.QueryRow(query, userId, job.Source, fmt.Sprintf("manual-%d", time.Now().UnixNano()), job.Title, job.Company,
+		job.Location, job.Description, job.URL, job.ApplyEmail, utils.Today(), score, utils.ToJSON(matched), utils.ToJSON(missing), minYears).Scan(&id)
 	if err != nil {
 		log.Println("Error inserting job:", err)
 		return 0, err
 	}
-	return res.LastInsertId()
+	return id, nil
 }
 
 // AddFoundJob saves a job from a search. Returns true if it is new (not saved before).
-func (r *JobRepository) AddFoundJob(p jobsources.Posting, score float64, matched, missing []string, minYears int, inCountry bool) (bool, error) {
+func (r *JobRepository) AddFoundJob(userId int64, p jobsources.Posting, score float64, matched, missing []string, minYears int, inCountry bool) (bool, error) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return false, err
 	}
 
-	query := `INSERT OR IGNORE INTO jobs (user_id, source, external_id, title, company, location, description, url, apply_email, posted_at,
+	query := `INSERT INTO jobs (user_id, source, external_id, title, company, location, description, url, apply_email, posted_at,
 		match_score, matched_skills, missing_skills, min_years, in_country, company_website, company_linkedin)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	res, err := myDb.Exec(query, config.LocalUserID, p.Source, p.ExternalID, p.Title, p.Company, p.Location, p.Description, p.URL,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		ON CONFLICT (user_id, source, external_id) DO NOTHING`
+	res, err := myDb.Exec(query, userId, p.Source, p.ExternalID, p.Title, p.Company, p.Location, p.Description, p.URL,
 		p.ApplyEmail, p.PostedAt, score, utils.ToJSON(matched), utils.ToJSON(missing), minYears, utils.BoolToInt(inCountry), p.CompanyWebsite, p.CompanyLinkedIn)
 	if err != nil {
 		log.Println("Error inserting found job:", err)
@@ -196,57 +202,57 @@ func (r *JobRepository) AddFoundJob(p jobsources.Posting, score float64, matched
 }
 
 // MarkJobFoundBy remembers which search found the job (the Jobs page can show "results of this search").
-func (r *JobRepository) MarkJobFoundBy(runId int64, source, externalId string) {
+func (r *JobRepository) MarkJobFoundBy(userId, runId int64, source, externalId string) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		return
 	}
-	myDb.Exec(`UPDATE jobs SET last_run_id = ? WHERE user_id = ? AND source = ? AND external_id = ?`, runId, config.LocalUserID, source, externalId)
+	myDb.Exec(`UPDATE jobs SET last_run_id = $1 WHERE user_id = $2 AND source = $3 AND external_id = $4`, runId, userId, source, externalId)
 }
 
-func (r *JobRepository) UpdateJobStatus(id int64, status string) error {
+func (r *JobRepository) UpdateJobStatus(userId, id int64, status string) error {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return err
 	}
-	_, err = myDb.Exec(`UPDATE jobs SET status = ? WHERE id = ? AND user_id = ?`, status, id, config.LocalUserID)
+	_, err = myDb.Exec(`UPDATE jobs SET status = $1 WHERE id = $2 AND user_id = $3`, status, id, userId)
 	return err
 }
 
 // MarkJobTailored: "new" → "tailored" once its résumé is made.
-func (r *JobRepository) MarkJobTailored(id int64) {
+func (r *JobRepository) MarkJobTailored(userId, id int64) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		return
 	}
-	myDb.Exec(`UPDATE jobs SET status = 'tailored' WHERE id = ? AND status = 'new'`, id)
+	myDb.Exec(`UPDATE jobs SET status = 'tailored' WHERE id = $1 AND user_id = $2 AND status = 'new'`, id, userId)
 }
 
-func (r *JobRepository) UpdateJobApplyEmail(id int64, email string) error {
+func (r *JobRepository) UpdateJobApplyEmail(userId, id int64, email string) error {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return err
 	}
-	_, err = myDb.Exec(`UPDATE jobs SET apply_email = ? WHERE id = ? AND user_id = ?`, email, id, config.LocalUserID)
+	_, err = myDb.Exec(`UPDATE jobs SET apply_email = $1 WHERE id = $2 AND user_id = $3`, email, id, userId)
 	return err
 }
 
 // UpdateJobCompany changes the company website and/or LinkedIn page (nil = leave unchanged).
-func (r *JobRepository) UpdateJobCompany(id int64, website, linkedin *string) error {
+func (r *JobRepository) UpdateJobCompany(userId, id int64, website, linkedin *string) error {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return err
 	}
 	if website != nil {
-		if _, err := myDb.Exec(`UPDATE jobs SET company_website = ? WHERE id = ? AND user_id = ?`, *website, id, config.LocalUserID); err != nil {
+		if _, err := myDb.Exec(`UPDATE jobs SET company_website = $1 WHERE id = $2 AND user_id = $3`, *website, id, userId); err != nil {
 			return err
 		}
 	}
 	if linkedin != nil {
-		if _, err := myDb.Exec(`UPDATE jobs SET company_linkedin = ? WHERE id = ? AND user_id = ?`, *linkedin, id, config.LocalUserID); err != nil {
+		if _, err := myDb.Exec(`UPDATE jobs SET company_linkedin = $1 WHERE id = $2 AND user_id = $3`, *linkedin, id, userId); err != nil {
 			return err
 		}
 	}
@@ -254,13 +260,13 @@ func (r *JobRepository) UpdateJobCompany(id int64, website, linkedin *string) er
 }
 
 // FetchJobsForRescore returns id, title and description of every job (to re-score after a résumé change).
-func (r *JobRepository) FetchJobsForRescore() ([]*models.Job, error) {
+func (r *JobRepository) FetchJobsForRescore(userId int64) ([]*models.Job, error) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return nil, err
 	}
-	rows, err := myDb.Query(`SELECT id, title, description FROM jobs WHERE user_id = ?`, config.LocalUserID)
+	rows, err := myDb.Query(`SELECT id, title, description FROM jobs WHERE user_id = $1`, userId)
 	if err != nil {
 		return nil, err
 	}
@@ -268,21 +274,23 @@ func (r *JobRepository) FetchJobsForRescore() ([]*models.Job, error) {
 	jobs := []*models.Job{}
 	for rows.Next() {
 		var job models.Job
-		rows.Scan(&job.Id, &job.Title, &job.Description)
-		jobs = append(jobs, &job)
+		if rows.Scan(&job.Id, &job.Title, &job.Description) == nil {
+			jobs = append(jobs, &job)
+		}
 	}
-	return jobs, nil
+	return jobs, rows.Err()
 }
 
-func (r *JobRepository) UpdateJobScore(id int64, score float64, matched, missing []string) {
+func (r *JobRepository) UpdateJobScore(userId, id int64, score float64, matched, missing []string) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		return
 	}
-	myDb.Exec(`UPDATE jobs SET match_score = ?, matched_skills = ?, missing_skills = ? WHERE id = ?`, score, utils.ToJSON(matched), utils.ToJSON(missing), id)
+	myDb.Exec(`UPDATE jobs SET match_score = $1, matched_skills = $2, missing_skills = $3 WHERE id = $4 AND user_id = $5`,
+		score, utils.ToJSON(matched), utils.ToJSON(missing), id, userId)
 }
 
-// FetchJobsWithoutCountry returns jobs saved before the "in your country" check existed.
+// FetchJobsWithoutCountry returns jobs (of every user) whose "in your country" flag is not set yet.
 func (r *JobRepository) FetchJobsWithoutCountry() ([]*models.Job, error) {
 	myDb, err := config.DbConnection()
 	if err != nil {
@@ -297,10 +305,11 @@ func (r *JobRepository) FetchJobsWithoutCountry() ([]*models.Job, error) {
 	jobs := []*models.Job{}
 	for rows.Next() {
 		var job models.Job
-		rows.Scan(&job.Id, &job.Location, &job.Source)
-		jobs = append(jobs, &job)
+		if rows.Scan(&job.Id, &job.Location, &job.Source) == nil {
+			jobs = append(jobs, &job)
+		}
 	}
-	return jobs, nil
+	return jobs, rows.Err()
 }
 
 func (r *JobRepository) UpdateJobInCountry(id int64, inCountry bool) {
@@ -308,7 +317,7 @@ func (r *JobRepository) UpdateJobInCountry(id int64, inCountry bool) {
 	if err != nil {
 		return
 	}
-	myDb.Exec(`UPDATE jobs SET in_country = ? WHERE id = ?`, utils.BoolToInt(inCountry), id)
+	myDb.Exec(`UPDATE jobs SET in_country = $1 WHERE id = $2`, utils.BoolToInt(inCountry), id)
 }
 
 func parseContactEmails(s string) []models.ContactEmail {
@@ -321,21 +330,22 @@ func parseContactEmails(s string) []models.ContactEmail {
 }
 
 // GetJobContacts returns the saved company website, LinkedIn page and emails of a job.
-func (r *JobRepository) GetJobContacts(id int64) *models.CompanyContacts {
+func (r *JobRepository) GetJobContacts(userId, id int64) *models.CompanyContacts {
 	contacts := &models.CompanyContacts{Emails: []models.ContactEmail{}, Notes: []string{}}
 	myDb, err := config.DbConnection()
 	if err != nil {
 		return contacts
 	}
 	var emails string
-	myDb.QueryRow(`SELECT company_website, company_linkedin, contact_emails, contacts_checked FROM jobs WHERE id = ? AND user_id = ?`, id, config.LocalUserID).
-		Scan(&contacts.Website, &contacts.LinkedIn, &emails, &contacts.Checked)
-	contacts.Emails = parseContactEmails(emails)
+	var checked int
+	myDb.QueryRow(`SELECT company_website, company_linkedin, contact_emails, contacts_checked FROM jobs WHERE id = $1 AND user_id = $2`, id, userId).
+		Scan(&contacts.Website, &contacts.LinkedIn, &emails, &checked)
+	contacts.Emails, contacts.Checked = parseContactEmails(emails), checked == 1
 	return contacts
 }
 
 // GetCompanyContacts returns contacts already found for another job of the same company.
-func (r *JobRepository) GetCompanyContacts(excludeJobId int64, company string) (*models.CompanyContacts, error) {
+func (r *JobRepository) GetCompanyContacts(userId, excludeJobId int64, company string) (*models.CompanyContacts, error) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
@@ -344,9 +354,9 @@ func (r *JobRepository) GetCompanyContacts(excludeJobId int64, company string) (
 	var contacts models.CompanyContacts
 	var emails string
 	query := `SELECT company_website, company_linkedin, contact_emails FROM jobs
-		WHERE user_id = ? AND id <> ? AND contacts_checked = 1 AND lower(trim(company)) = lower(trim(?)) AND company_website <> ''
+		WHERE user_id = $1 AND id <> $2 AND contacts_checked = 1 AND lower(trim(company)) = lower(trim($3)) AND company_website <> ''
 		ORDER BY id DESC LIMIT 1`
-	err = myDb.QueryRow(query, config.LocalUserID, excludeJobId, company).Scan(&contacts.Website, &contacts.LinkedIn, &emails)
+	err = myDb.QueryRow(query, userId, excludeJobId, company).Scan(&contacts.Website, &contacts.LinkedIn, &emails)
 	if err != nil {
 		return nil, err
 	}
@@ -354,14 +364,14 @@ func (r *JobRepository) GetCompanyContacts(excludeJobId int64, company string) (
 	return &contacts, nil
 }
 
-func (r *JobRepository) SaveJobContacts(id int64, contacts *models.CompanyContacts) error {
+func (r *JobRepository) SaveJobContacts(userId, id int64, contacts *models.CompanyContacts) error {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		log.Println("Database Connection Error:", err)
 		return err
 	}
-	query := `UPDATE jobs SET company_website = ?, company_linkedin = ?, contact_emails = ?, contacts_checked = 1 WHERE id = ?`
-	_, err = myDb.Exec(query, contacts.Website, contacts.LinkedIn, utils.ToJSON(contacts.Emails), id)
+	query := `UPDATE jobs SET company_website = $1, company_linkedin = $2, contact_emails = $3, contacts_checked = 1 WHERE id = $4 AND user_id = $5`
+	_, err = myDb.Exec(query, contacts.Website, contacts.LinkedIn, utils.ToJSON(contacts.Emails), id, userId)
 	if err != nil {
 		log.Println("Error saving contacts:", err)
 	}
@@ -369,14 +379,14 @@ func (r *JobRepository) SaveJobContacts(id int64, contacts *models.CompanyContac
 }
 
 // GetJobPrepAndApplication returns the interview prep and application of a job (nil when there is none).
-func (r *JobRepository) GetJobPrepAndApplication(id int64) (prepId, applicationId *int64) {
+func (r *JobRepository) GetJobPrepAndApplication(userId, id int64) (prepId, applicationId *int64) {
 	myDb, err := config.DbConnection()
 	if err != nil {
 		return nil, nil
 	}
 	var prep, app sql.NullInt64
-	myDb.QueryRow(`SELECT id FROM interview_preps WHERE job_id = ? AND user_id = ?`, id, config.LocalUserID).Scan(&prep)
-	myDb.QueryRow(`SELECT id FROM applications WHERE job_id = ? AND user_id = ?`, id, config.LocalUserID).Scan(&app)
+	myDb.QueryRow(`SELECT id FROM interview_preps WHERE job_id = $1 AND user_id = $2 ORDER BY id DESC LIMIT 1`, id, userId).Scan(&prep)
+	myDb.QueryRow(`SELECT id FROM applications WHERE job_id = $1 AND user_id = $2 ORDER BY id DESC LIMIT 1`, id, userId).Scan(&app)
 	if prep.Valid {
 		prepId = &prep.Int64
 	}

@@ -19,7 +19,7 @@ func (h *SettingsHandler) HealthHandler(w http.ResponseWriter, r *http.Request) 
 // GetProfileHandler: GET /api/me – name, whether a résumé was uploaded, job sources and schedule.
 func (h *SettingsHandler) GetProfileHandler(w http.ResponseWriter, r *http.Request) {
 	SettingsService := mservice.SettingsServiceInterface(&mservice.SettingsService{})
-	profile, err := SettingsService.GetProfile()
+	profile, err := SettingsService.GetProfile(utils.GetUserId(r))
 	if err != nil {
 		utils.HandleError(w, err, "Failed to fetch profile", http.StatusInternalServerError)
 		return
@@ -30,7 +30,7 @@ func (h *SettingsHandler) GetProfileHandler(w http.ResponseWriter, r *http.Reque
 // GetSettingsHandler: GET /api/settings
 func (h *SettingsHandler) GetSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	SettingsService := mservice.SettingsServiceInterface(&mservice.SettingsService{})
-	settings, err := SettingsService.GetSettings()
+	settings, err := SettingsService.GetSettings(utils.GetUserId(r))
 	if err != nil {
 		utils.HandleError(w, err, "Failed to fetch settings", http.StatusInternalServerError)
 		return
@@ -47,7 +47,7 @@ func (h *SettingsHandler) UpdateSettingsHandler(w http.ResponseWriter, r *http.R
 	}
 
 	SettingsService := mservice.SettingsServiceInterface(&mservice.SettingsService{})
-	if err := SettingsService.SaveSettings(&objReq); err != nil {
+	if err := SettingsService.SaveSettings(utils.GetUserId(r), &objReq); err != nil {
 		utils.HandleError(w, err, "Failed to update settings", http.StatusInternalServerError)
 		return
 	}

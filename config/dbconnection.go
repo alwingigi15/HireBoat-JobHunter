@@ -4,12 +4,11 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
-	"strings"
+	"net/url"
 	"sync"
+	"time"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/jackc/pgx/v5/stdlib" // PostgreSQL driver ("pgx")
 )
 
 var (
@@ -18,8 +17,8 @@ var (
 	dbErr  error
 )
 
-// DbConnection returns the SQLite database (opened once, then shared by every repository).
-// Don't Close() it in a repository: SQLite works best with one shared connection.
+// DbConnection returns the PostgreSQL connection pool (opened once, then shared by every repository).
+// Don't Close() it in a repository.
 func DbConnection() (*sql.DB, error) {
 	dbOnce.Do(func() {
 		cfg, err := LoadConfig()
@@ -27,18 +26,25 @@ func DbConnection() (*sql.DB, error) {
 			dbErr = err
 			return
 		}
-		if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0o755); err != nil {
-			dbErr = err
-			return
-		}
-		fmt.Println("sqlite connection establishing ...", cfg.DBPath)
-		db, err := sql.Open("sqlite", "file:"+cfg.DBPath+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+		dsn := (&url.URL{
+			Scheme:   "postgres",
+			User:     url.UserPassword(cfg.DBUser, cfg.DBPassword),
+			Host:     cfg.DBHost + ":" + cfg.DBPort,
+			Path:     cfg.DBName,
+			RawQuery: url.Values{"sslmode": {cfg.SSLMode}}.Encode(),
+		}).String()
+
+		fmt.Printf("postgres connection establishing ... %s@%s:%s/%s\n", cfg.DBUser, cfg.DBHost, cfg.DBPort, cfg.DBName)
+		db, err := sql.Open("pgx", dsn)
 		if err != nil {
 			dbErr = err
 			return
 		}
-		db.SetMaxOpenConns(1) // SQLite: serialize access
+		db.SetMaxOpenConns(20)
+		db.SetMaxIdleConns(5)
+		db.SetConnMaxIdleTime(5 * time.Minute)
 		if err := db.Ping(); err != nil {
+			db.Close()
 			dbErr = err
 			return
 		}
@@ -47,7 +53,7 @@ func DbConnection() (*sql.DB, error) {
 			dbErr = err
 			return
 		}
-		fmt.Println("sqlite connected successfully")
+		fmt.Println("postgres connected successfully")
 	})
 	return myDb, dbErr
 }
@@ -59,27 +65,40 @@ func CloseDb() {
 	}
 }
 
-// MigrateTables creates the tables (if missing) and adds columns introduced after the first release.
+// nowUTC is the default for every timestamp column (all timestamps are stored in UTC).
+const nowUTC = `(now() AT TIME ZONE 'utc')`
+
+// MigrateTables creates the tables and indexes (if missing).
 func MigrateTables() error {
 	db := myDb
 	if db == nil {
 		return fmt.Errorf("database is not open")
 	}
 
-	// users (single local user)
-	createUsersQuery := `
+	steps := []struct{ name, query string }{
+		// users (accounts: register with name, email and password)
+		{"users", `
 	CREATE TABLE IF NOT EXISTS users (
-	id INTEGER PRIMARY KEY,
-	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);`
-	if _, err := db.Exec(createUsersQuery); err != nil {
-		return fmt.Errorf("error creating users table: %v", err)
-	}
+	id BIGSERIAL PRIMARY KEY,
+	name TEXT NOT NULL,
+	email TEXT NOT NULL UNIQUE,
+	password_hash TEXT NOT NULL,
+	created_at TIMESTAMP NOT NULL DEFAULT ` + nowUTC + `
+);`},
 
-	// user_settings (profile, what to search, follow-up timing)
-	createSettingsQuery := `
+		// user_sessions (one row per logged-in browser; only a SHA-256 of the cookie token is stored)
+		{"user_sessions", `
+	CREATE TABLE IF NOT EXISTS user_sessions (
+	token_hash TEXT PRIMARY KEY,
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	created_at TIMESTAMP NOT NULL DEFAULT ` + nowUTC + `,
+	expires_at TIMESTAMP NOT NULL
+);`},
+
+		// user_settings (profile, what to search, follow-up timing)
+		{"user_settings", `
 	CREATE TABLE IF NOT EXISTS user_settings (
-	user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 	full_name TEXT NOT NULL DEFAULT '',
 	email TEXT NOT NULL DEFAULT '',
 	phone TEXT NOT NULL DEFAULT '',
@@ -88,19 +107,18 @@ func MigrateTables() error {
 	locations TEXT NOT NULL DEFAULT '',
 	experience_years INTEGER NOT NULL DEFAULT 0,
 	auto_search INTEGER NOT NULL DEFAULT 1,
+	hide_senior INTEGER NOT NULL DEFAULT 1,
+	only_country INTEGER NOT NULL DEFAULT 1,
 	followup_days_1 INTEGER NOT NULL DEFAULT 7,
 	followup_days_2 INTEGER NOT NULL DEFAULT 14,
 	signature TEXT NOT NULL DEFAULT ''
-);`
-	if _, err := db.Exec(createSettingsQuery); err != nil {
-		return fmt.Errorf("error creating user_settings table: %v", err)
-	}
+);`},
 
-	// resumes (every version of your master résumé)
-	createResumesQuery := `
+		// resumes (every version of your master résumé)
+		{"resumes", `
 	CREATE TABLE IF NOT EXISTS resumes (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	id BIGSERIAL PRIMARY KEY,
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	version INTEGER NOT NULL,
 	filename TEXT NOT NULL,
 	file_path TEXT NOT NULL DEFAULT '',
@@ -108,17 +126,14 @@ func MigrateTables() error {
 	skills TEXT NOT NULL DEFAULT '[]',
 	note TEXT NOT NULL DEFAULT '',
 	is_current INTEGER NOT NULL DEFAULT 1,
-	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);`
-	if _, err := db.Exec(createResumesQuery); err != nil {
-		return fmt.Errorf("error creating resumes table: %v", err)
-	}
+	created_at TIMESTAMP NOT NULL DEFAULT ` + nowUTC + `
+);`},
 
-	// jobs (found by searches or added by you)
-	createJobsQuery := `
+		// jobs (found by searches or added by you)
+		{"jobs", `
 	CREATE TABLE IF NOT EXISTS jobs (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	id BIGSERIAL PRIMARY KEY,
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	source TEXT NOT NULL,
 	external_id TEXT NOT NULL,
 	title TEXT NOT NULL,
@@ -128,39 +143,40 @@ func MigrateTables() error {
 	url TEXT NOT NULL DEFAULT '',
 	apply_email TEXT NOT NULL DEFAULT '',
 	posted_at TEXT NOT NULL DEFAULT '',
-	match_score REAL NOT NULL DEFAULT 0,
+	match_score DOUBLE PRECISION NOT NULL DEFAULT 0,
 	matched_skills TEXT NOT NULL DEFAULT '[]',
 	missing_skills TEXT NOT NULL DEFAULT '[]',
 	status TEXT NOT NULL DEFAULT 'new',
-	found_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	min_years INTEGER NOT NULL DEFAULT 0,
+	in_country INTEGER NOT NULL DEFAULT -1,
+	company_website TEXT NOT NULL DEFAULT '',
+	company_linkedin TEXT NOT NULL DEFAULT '',
+	contact_emails TEXT NOT NULL DEFAULT '[]',
+	contacts_checked INTEGER NOT NULL DEFAULT 0,
+	last_run_id BIGINT NOT NULL DEFAULT 0,
+	found_at TIMESTAMP NOT NULL DEFAULT ` + nowUTC + `,
 	UNIQUE(user_id, source, external_id)
-);`
-	if _, err := db.Exec(createJobsQuery); err != nil {
-		return fmt.Errorf("error creating jobs table: %v", err)
-	}
+);`},
 
-	// tailored_resumes (the résumé made for one job)
-	createTailoredQuery := `
+		// tailored_resumes (the résumé made for one job)
+		{"tailored_resumes", `
 	CREATE TABLE IF NOT EXISTS tailored_resumes (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-	base_resume_id INTEGER NOT NULL,
+	id BIGSERIAL PRIMARY KEY,
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	job_id BIGINT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+	base_resume_id BIGINT NOT NULL,
 	content TEXT NOT NULL,
 	changes TEXT NOT NULL DEFAULT '',
 	pdf_path TEXT NOT NULL DEFAULT '',
-	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);`
-	if _, err := db.Exec(createTailoredQuery); err != nil {
-		return fmt.Errorf("error creating tailored_resumes table: %v", err)
-	}
+	created_at TIMESTAMP NOT NULL DEFAULT ` + nowUTC + `
+);`},
 
-	// applications (your Applications Sheet)
-	createApplicationsQuery := `
+		// applications (your Applications Sheet)
+		{"applications", `
 	CREATE TABLE IF NOT EXISTS applications (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+	id BIGSERIAL PRIMARY KEY,
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	job_id BIGINT REFERENCES jobs(id) ON DELETE SET NULL,
 	company TEXT NOT NULL,
 	role TEXT NOT NULL DEFAULT '',
 	company_email TEXT NOT NULL DEFAULT '',
@@ -173,71 +189,52 @@ func MigrateTables() error {
 	followup_count INTEGER NOT NULL DEFAULT 0,
 	last_followup_at TEXT,
 	notes TEXT NOT NULL DEFAULT '',
-	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);`
-	if _, err := db.Exec(createApplicationsQuery); err != nil {
-		return fmt.Errorf("error creating applications table: %v", err)
-	}
+	created_at TIMESTAMP NOT NULL DEFAULT ` + nowUTC + `
+);`},
 
-	// interview_preps (questions & answers for one job)
-	createPrepsQuery := `
+		// interview_preps (questions & answers for one job)
+		{"interview_preps", `
 	CREATE TABLE IF NOT EXISTS interview_preps (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+	id BIGSERIAL PRIMARY KEY,
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	job_id BIGINT REFERENCES jobs(id) ON DELETE CASCADE,
 	company TEXT NOT NULL,
 	role TEXT NOT NULL,
 	content TEXT NOT NULL,
-	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);`
-	if _, err := db.Exec(createPrepsQuery); err != nil {
-		return fmt.Errorf("error creating interview_preps table: %v", err)
-	}
+	created_at TIMESTAMP NOT NULL DEFAULT ` + nowUTC + `
+);`},
 
-	// search_runs (history of searches)
-	createSearchRunsQuery := `
+		// search_runs (history of searches)
+		{"search_runs", `
 	CREATE TABLE IF NOT EXISTS search_runs (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	id BIGSERIAL PRIMARY KEY,
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	trigger TEXT NOT NULL,
-	started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	finished_at DATETIME,
+	started_at TIMESTAMP NOT NULL DEFAULT ` + nowUTC + `,
+	finished_at TIMESTAMP,
 	found INTEGER NOT NULL DEFAULT 0,
 	matched INTEGER NOT NULL DEFAULT 0,
 	new_jobs INTEGER NOT NULL DEFAULT 0,
 	errors TEXT NOT NULL DEFAULT ''
-);`
-	if _, err := db.Exec(createSearchRunsQuery); err != nil {
-		return fmt.Errorf("error creating search_runs table: %v", err)
-	}
+);`},
 
-	indexAndSeedQuery := `
+		{"indexes", `
+	CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
 	CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id, found_at);
 	CREATE INDEX IF NOT EXISTS idx_apps_user ON applications(user_id, applied_date);
-	INSERT OR IGNORE INTO users(id) VALUES (1);
-	INSERT OR IGNORE INTO user_settings(user_id) VALUES (1);`
-	if _, err := db.Exec(indexAndSeedQuery); err != nil {
-		return fmt.Errorf("error creating indexes: %v", err)
+	CREATE INDEX IF NOT EXISTS idx_resumes_user ON resumes(user_id);
+	CREATE INDEX IF NOT EXISTS idx_tailored_job ON tailored_resumes(job_id);
+	CREATE INDEX IF NOT EXISTS idx_preps_job ON interview_preps(job_id);
+	CREATE INDEX IF NOT EXISTS idx_runs_user ON search_runs(user_id);`},
 	}
-
-	// Columns added after the first release (skipped when they already exist).
-	for _, m := range []string{
-		`ALTER TABLE user_settings ADD COLUMN hide_senior INTEGER NOT NULL DEFAULT 1`,
-		`ALTER TABLE jobs ADD COLUMN min_years INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE jobs ADD COLUMN in_country INTEGER NOT NULL DEFAULT -1`,
-		`ALTER TABLE user_settings ADD COLUMN only_country INTEGER NOT NULL DEFAULT 1`,
-		// company contacts (official website, LinkedIn page, HR emails found on the company site)
-		`ALTER TABLE jobs ADD COLUMN company_website TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE jobs ADD COLUMN company_linkedin TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE jobs ADD COLUMN contact_emails TEXT NOT NULL DEFAULT '[]'`,
-		`ALTER TABLE jobs ADD COLUMN contacts_checked INTEGER NOT NULL DEFAULT 0`,
-		// the latest search that found the job (Jobs page: "results of this search")
-		`ALTER TABLE jobs ADD COLUMN last_run_id INTEGER NOT NULL DEFAULT 0`,
-	} {
-		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-			return fmt.Errorf("error upgrading tables: %v", err)
+	for _, st := range steps {
+		if _, err := db.Exec(st.query); err != nil {
+			return fmt.Errorf("error creating %s: %v", st.name, err)
 		}
 	}
+
+	// Remove expired logins.
+	db.Exec(`DELETE FROM user_sessions WHERE expires_at < ` + nowUTC)
 
 	log.Println("tables ready")
 	return nil
